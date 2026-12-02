@@ -505,39 +505,195 @@ def render_feasibility_view(log_df: pd.DataFrame, data_mode: str, include_demo_d
 
 
 def render_live_feasibility_view(include_demo_devices: bool) -> None:
-    """Use only measurable live scheduled-check-in completion from existing APIs."""
+    """Display live EMA completion using full enrolled study days only."""
+
     st.header("Feasibility Results")
-    st.caption("Live scheduled-check-in completion. Wear-time and HRV are not available from this monitoring feed.")
+    st.caption(
+        "Scheduled-check-in completion, adjusted for participant "
+        "enrollment dates. Wear-time and HRV are not available from "
+        "this monitoring feed."
+    )
+
     try:
         roster = monitoring_participant_roster(include_demo_devices)
     except Exception as exc:
         st.error(f"Live roster unavailable: {exc}")
         return
-    yesterday = pd.Timestamp.now(tz=LOCAL_TIMEZONE).date() - pd.Timedelta(days=1)
+
+    yesterday = (
+        pd.Timestamp.now(tz=LOCAL_TIMEZONE).date()
+        - pd.Timedelta(days=1)
+    )
+
     records = []
+
     for p in sorted(roster, key=lambda r: str(r.get("participant_id"))):
+
         try:
-            data = summarize_monitor_days(load_monitor_timeline(int(p["user_id"]), local_date=yesterday.isoformat(), days=7))
-            vals = list(data["by_date"].values())
-            if len(vals) != 7 or any(v["completed"] is None for v in vals):
-                raise ValueError("Incomplete 7-day response")
-            total = sum(v["completed"] for v in vals)
-            scheduled = sum(v["scheduled"] for v in vals)
-            records.append({"Participant": p["participant_id"], "Completed": total, "Scheduled": scheduled,
-                            "Completion %": f"{total / scheduled:.1%}" if scheduled else "N/A"})
+            # Retrieve the previous seven completed calendar days.
+            payload = load_monitor_timeline(
+                int(p["user_id"]),
+                local_date=yesterday.isoformat(),
+                days=7,
+            )
+
+            data = summarize_monitor_days(payload)
+
+            days = timeline_days(payload)
+
+            # Ensure the API returned the full seven-day window.
+            if len(days) != 7:
+                raise ValueError("Incomplete 7-day timeline")
+
+            eligible_dates = set()
+
+            for day in days:
+
+                study_day = day.get("study_day")
+
+                # Only count complete days after enrollment.
+                # Study day 0 is excluded because enrollment
+                # may have occurred partway through that day.
+                if study_day is None:
+                    continue
+
+                if int(study_day) >= 1:
+
+                    day_date = pd.to_datetime(
+                        day["local_date"]
+                    ).date()
+
+                    eligible_dates.add(day_date)
+
+            # Only include check-ins from eligible study days.
+            vals = [
+                data["by_date"][date]
+                for date in sorted(eligible_dates)
+                if date in data["by_date"]
+            ]
+
+            if len(vals) != len(eligible_dates):
+                raise ValueError("Incomplete eligible-day data")
+
+            if any(
+                v["completed"] is None
+                or v["scheduled"] is None
+                for v in vals
+            ):
+                raise ValueError("Missing check-in data")
+
+            total = sum(
+                v["completed"] for v in vals
+            )
+
+            scheduled = sum(
+                v["scheduled"] for v in vals
+            )
+
+            completion_rate = (
+                total / scheduled
+                if scheduled > 0
+                else None
+            )
+
+            records.append({
+                "Participant": p["participant_id"],
+                "Completed": total,
+                "Scheduled": scheduled,
+                "Completion %": (
+                    f"{completion_rate:.1%}"
+                    if completion_rate is not None
+                    else "N/A"
+                ),
+            })
+
         except Exception:
-            records.append({"Participant": p["participant_id"], "Completed": None, "Scheduled": None, "Completion %": "Unavailable"})
-    frame = pd.DataFrame(records)
+            records.append({
+                "Participant": p["participant_id"],
+                "Completed": None,
+                "Scheduled": None,
+                "Completion %": "Unavailable",
+            })
+
+    frame = pd.DataFrame(
+        records,
+        columns=[
+            "Participant",
+            "Completed",
+            "Scheduled",
+            "Completion %",
+        ],
+    )
+
     if frame.empty:
         st.info("No RS participants returned.")
         return
-    valid = frame.dropna(subset=["Completed", "Scheduled"])
-    total, scheduled = int(valid["Completed"].sum()), int(valid["Scheduled"].sum())
-    if len(valid) == len(frame) and scheduled:
-        st.metric("7-day EMA completion", f"{total / scheduled:.1%}", help=f"{total} of {scheduled} scheduled slots")
-    else:
-        st.metric("7-day EMA completion", "Incomplete data")
-        st.caption(f"{len(valid)} of {len(frame)} participants returned complete 7-day data.")
-    st.dataframe(frame, use_container_width=True, hide_index=True)
-    st.caption("This measures completed scheduled slots, not notification delivery. Wearable sync, wear-time gaps and HRV are intentionally omitted.")
 
+    # Calculate cohort completion using eligible check-ins.
+    valid = frame.dropna(
+        subset=["Completed", "Scheduled"]
+    )
+
+    total_completed = int(
+        valid["Completed"].sum()
+    )
+
+    total_scheduled = int(
+        valid["Scheduled"].sum()
+    )
+
+    if len(valid) == len(frame) and total_scheduled > 0:
+
+        cohort_rate = (
+            total_completed / total_scheduled
+        )
+
+        st.metric(
+            "7-day EMA completion (full enrolled days)",
+            f"{cohort_rate:.1%}",
+            help=(
+                f"{total_completed} of {total_scheduled} "
+                "eligible scheduled check-ins completed "
+                "across the previous seven calendar days."
+            ),
+        )
+
+    elif len(valid) == len(frame) and total_scheduled == 0:
+
+        st.metric(
+            "7-day EMA completion (full enrolled days)",
+            "N/A",
+        )
+
+        st.caption(
+            "No full enrolled study days were available "
+            "within the reporting window."
+        )
+
+    else:
+
+        st.metric(
+            "7-day EMA completion (full enrolled days)",
+            "Incomplete data",
+        )
+
+        st.caption(
+            f"{len(valid)} of {len(frame)} participants "
+            "returned complete monitoring data."
+        )
+
+    # Participant-level results
+    st.dataframe(
+        frame,
+        use_container_width=True,
+        hide_index=True,
+    )
+
+    st.caption(
+        "Completion is calculated using scheduled slots on full "
+        "enrolled study days within the previous seven calendar days. "
+        "Days before enrollment and the initial enrollment day are excluded. "
+        "This measures scheduled check-in opportunities, not confirmed "
+        "notification delivery. Wearable sync, wear-time gaps, "
+        "and HRV are intentionally omitted."
+    )

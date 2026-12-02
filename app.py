@@ -37,7 +37,16 @@ def require_login():
             password_config = ""
 
     if not password_config:
-        st.error("Dashboard access is not configured. Set DASHBOARD_PASSWORD in Heroku Config Vars.")
+        local_override = os.getenv("REACT_LOCAL_DEV", "").lower() == "true"
+
+        if local_override:
+            st.session_state["react_authenticated"] = True
+            return
+
+        st.error(
+            "Dashboard access is not configured. "
+            "Set DASHBOARD_PASSWORD in Heroku Config Vars."
+        )
         st.stop()
 
     if st.session_state.get("react_authenticated", False):
@@ -83,12 +92,14 @@ if st.sidebar.button("Log Out"):
 data_mode = st.sidebar.radio(
     "Choose dashboard source",
     ["Live", "Seed"],
-    index=0,
+    index=1,
     help=(
         "Live uses only the backend. Seed uses bundled/mock data for testing. "
         "The dashboard never substitutes seed values while Live mode is selected."
     ),
 )
+
+st.session_state["react_data_mode"] = data_mode
 
 if data_mode == "Live":
     st.sidebar.success("LIVE DATA")
@@ -145,14 +156,15 @@ selected_view = st.sidebar.radio(
     "Dashboard view",
     [
         "Daily monitoring",
+        "Participant detail",
+        "Feasibility",
+        "Weekly summary",
         "Cohort analytics",
         "Participant Grid",
         "Participant timeline",
-        "Weekly summary",
-        "Participant detail",
         "HRV summary",
         "Decision engine",
-        "Feasibility",
+        
     ],
     index=0,
 )
@@ -161,7 +173,7 @@ st.title("REACT Decision Dashboard")
 if data_mode == "Live":
     st.caption("GLOBAL MODE: LIVE — backend data only. Seed values are never substituted.")
 else:
-    st.caption(f"GLOBAL MODE: SEED — {decision_data_source}; mock operational data. (4 demo participants)")
+    st.caption(f"GLOBAL MODE: SEED — {decision_data_source}; fictional monitoring fixtures; bundled analysis datasets are separate.")
 
 if selected_view == "Daily monitoring":
     render_daily_monitoring_view(log_df, data_mode, include_demo_devices)
@@ -184,10 +196,7 @@ elif selected_view == "Participant timeline":
         include_demo_devices
     )
 elif selected_view == "Feasibility":
-    if data_mode == "Live":
-        render_live_feasibility_view(include_demo_devices)
-    else:
-        render_feasibility_view(log_df, data_mode, include_demo_devices)
+    render_live_feasibility_view(include_demo_devices)
 else:
     if data_mode == "Live":
         render_live_decision_view(include_demo_devices)

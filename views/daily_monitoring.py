@@ -2,6 +2,7 @@
 
 from dashboard_core import *
 from views.participant_detail import monitoring_token_map
+from enrollment_checkins import enrollment_time, eligible_slot_keys
 
 
 def render_daily_monitoring_view(
@@ -20,22 +21,20 @@ def render_daily_monitoring_view(
 
     # Daily Monitoring should use real monitoring data in Live.
 
-    if data_mode != "Live":
-        st.info(
-            "SEED DATA MODE — Daily Monitoring operational status is intended "
-            "for the live monitoring API. Switch to Live mode for pilot status."
-        )
-        return
+    if data_mode == "Seed":
+        st.info("SEED DATA — fictional monitoring data for demonstration only.")
 
-    st.success(
-        "LIVE DATA MODE — monitoring API data only. "
-        "Seed values are never substituted."
-    )
+    if data_mode == "Live":
+        st.success("LIVE DATA MODE — monitoring API data only. Seed values are never substituted.")
 
     now_et = pd.Timestamp.now(tz=LOCAL_TIMEZONE)
 
     yesterday = (
         now_et - pd.Timedelta(days=1)
+    ).date()
+
+    day_before_yesterday = (
+        now_et - pd.Timedelta(days=2)
     ).date()
 
     stale_cutoff = (
@@ -93,6 +92,7 @@ def render_daily_monitoring_view(
                 "group": study_id_group(
                     participant_id
                 ),
+                "roster_row": row,
             }
         )
 
@@ -120,9 +120,9 @@ def render_daily_monitoring_view(
         if row["group"] == "OTHER"
     ]
 
-    # Pull two-day timeline for each RS participant.
+    # Pull three-day timeline for each RS participant.
     #
-    # Two days gives us:
+    # Three days gives us:
     # - last 24h completed-check-in status
     # - yesterday EMA completion
     # - recent decision activity
@@ -130,9 +130,11 @@ def render_daily_monitoring_view(
     participant_rows = []
     activity_rows = []
     yesterday_participant_rows = []
+    low_adherence_by_participant = {}
 
     yesterday_completed = 0
     yesterday_scheduled = 0
+    unknown_eligibility = []
 
     with st.spinner(
         "Loading participant check-ins and decision activity..."
@@ -156,7 +158,7 @@ def render_daily_monitoring_view(
                     local_date=(
                         now_et.date().isoformat()
                     ),
-                    days=2,
+                    days=3,
                 )
 
             except Exception as exc:
@@ -187,6 +189,7 @@ def render_daily_monitoring_view(
                 continue
 
             days = timeline_days(timeline)
+            enrolled_at = enrollment_time(participant.get("roster_row"), timeline)
 
             completed_checkins = []
 
@@ -197,8 +200,10 @@ def render_daily_monitoring_view(
             participant_yesterday_completed = 0
             participant_yesterday_last = pd.NaT
             yesterday_returned = False
+            daily_slot_counts = {}
+            unknown_yesterday = False
 
-            # Process yesterday + today
+            # Process today and the previous two days
 
             for day in days:
 
@@ -214,15 +219,20 @@ def render_daily_monitoring_view(
                         raw_day_date.date()
                     )
 
-                # Number of scheduled slots yesterday
+                # Eligibility is based on actual enrollment time, not 6 default slots.
+                # If the timestamp cannot be determined, avoid misleading rates.
+                slot_keys = eligible_slot_keys(day, enrolled_at)
+                if day_date in (yesterday, day_before_yesterday) and slot_keys is not None:
+                    daily_slot_counts[day_date] = [len(slot_keys), 0]
+
                 if day_date == yesterday:
                     yesterday_returned = True
-                    delivered_slots = len(
-                        day.get("slots") or []
-                    )
-
-                    yesterday_scheduled += delivered_slots
-                    participant_yesterday_delivered = delivered_slots
+                    if slot_keys is None:
+                        unknown_yesterday = True
+                        unknown_eligibility.append(participant_id)
+                    else:
+                        participant_yesterday_delivered = len(slot_keys)
+                        yesterday_scheduled += len(slot_keys)
 
                 completed_slots = set()
 
@@ -269,16 +279,15 @@ def render_daily_monitoring_view(
                         # Yesterday EMA only counts completed
                         # scheduled check-ins.
                         if (
-                            day_date == yesterday
+                            day_date in (yesterday, day_before_yesterday)
                             and completed
                             and event.get("ema_type") == "scheduled_check_in"
                             and event.get("slot") is not None
                         ):
-                            completed_slots.add(
-                                event.get("slot")
-                            )
+                            if slot_keys is not None and str(event.get("slot")) in slot_keys:
+                                completed_slots.add(str(event.get("slot")))
 
-                            if pd.notna(event_time):
+                            if day_date == yesterday and pd.notna(event_time):
                                 if (
                                     pd.isna(participant_yesterday_last)
                                     or event_time > participant_yesterday_last
@@ -409,17 +418,37 @@ def render_daily_monitoring_view(
                         }
                     )
 
+                if day_date in daily_slot_counts:
+                    daily_slot_counts[day_date][1] = len(completed_slots)
+
                 # Yesterday completed scheduled slots
 
                 if day_date == yesterday:
                     completed_count = len(
                         completed_slots
                     )
-                    yesterday_completed += completed_count
+                    if not unknown_yesterday:
+                        yesterday_completed += completed_count
 
                     participant_yesterday_completed = (
-                        completed_count
+                        completed_count if not unknown_yesterday else None
                     )
+
+            previous_counts = daily_slot_counts.get(day_before_yesterday)
+            yesterday_counts = daily_slot_counts.get(yesterday)
+
+            if (
+                previous_counts is not None
+                and yesterday_counts is not None
+                and previous_counts[0] == 6
+                and yesterday_counts[0] == 6
+                and previous_counts[1] < 3
+                and yesterday_counts[1] < 3
+            ):
+                low_adherence_by_participant[participant_id] = (
+                    previous_counts[1],
+                    yesterday_counts[1],
+                )
 
             yesterday_participant_rows.append(
                 {
@@ -432,7 +461,7 @@ def render_daily_monitoring_view(
                     ),
                     "Push token": token_status,
                 }
-            ) 
+            )
 
             # Participant stale state
             #
@@ -524,11 +553,15 @@ def render_daily_monitoring_view(
         error_count = 0
 
     yesterday_rate = (
+        None if unknown_eligibility else (
         yesterday_completed
         / yesterday_scheduled
         if yesterday_scheduled
-        else None
+        else None)
     )
+
+    if unknown_eligibility:
+        st.warning("EMA eligibility unavailable for: " + ", ".join(sorted(set(unknown_eligibility))) + ". Enrollment or scheduled-slot timestamps are missing; the overall rate is withheld rather than using an inaccurate denominator.")
 
     # Top metric cards
 
@@ -653,6 +686,16 @@ def render_daily_monitoring_view(
             # A missing device receipt does not establish a failed push.
             if row.get("Push token") == "Missing":
                 reasons.append("No registered push token")
+
+            low_counts = low_adherence_by_participant.get(row["Participant"])
+            if low_counts is not None:
+                previous_completed, yesterday_completed_count = low_counts
+
+                reasons.append(
+                    "Low EMA adherence for 2 consecutive days "
+                    f"({day_before_yesterday:%b %d}: {previous_completed}/6; "
+                    f"{yesterday:%b %d}: {yesterday_completed_count}/6)"
+                )
 
             if row.get("Load error"):
 

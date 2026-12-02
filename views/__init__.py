@@ -1,1 +1,0 @@
-"""REACT dashboard page views."""

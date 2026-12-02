@@ -23,8 +23,8 @@ DEFAULT_LOG_JSON_PATH = DATA_DIR / "decision_log.json"
 DEFAULT_SUMMARY_JSON_PATH = DATA_DIR / "decision_summary.json"
 DEFAULT_HRV_CSV_PATH = DATA_DIR / "hrv_5min_series.csv"
 
-DEFAULT_LOG_CSV_PATH = DATA_DIR / "decision_log"
-DEFAULT_SUMMARY_CSV_PATH = DATA_DIR / "decision_summary"
+DEFAULT_LOG_CSV_PATH = DATA_DIR / "decision_log.csv"
+DEFAULT_SUMMARY_CSV_PATH = DATA_DIR / "decision_summary.csv"
 LOCAL_TIMEZONE = "America/New_York"
 
 REQUIRED_LOG_COLUMNS = {

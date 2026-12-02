@@ -1,6 +1,7 @@
 """REACT participant detail view."""
 
 from dashboard_core import *
+from backend_client import load_participant_status
 
 
 def monitoring_participant_roster(include_demo_devices: bool) -> list[dict]:
@@ -10,7 +11,6 @@ def monitoring_participant_roster(include_demo_devices: bool) -> list[dict]:
     return [r for r in rows if study_id_group(r.get("participant_id")) == "RS" and r.get("user_id") is not None]
 
 
-@st.cache_data(ttl=60)
 def monitoring_token_map() -> dict[str, str]:
     """Return backend token registration, never the token value itself.
 
@@ -18,7 +18,7 @@ def monitoring_token_map() -> dict[str, str]:
     """
     result = {}
     try:
-        health, _ = load_backend_health(use_mock=False)
+        health = (pd.DataFrame(load_participant_status()) if st.session_state.get("react_data_mode") == "Seed" else load_backend_health(use_mock=False)[0])
         if not {"user_id", "has_push_token"}.issubset(health.columns):
             return result
         for _, row in health.iterrows():
@@ -68,13 +68,10 @@ def summarize_monitor_days(payload: dict, end_date=None) -> dict:
 
 
 def render_participant_detail_view(log_df, summary_df, data_mode, include_demo_devices):
-    if data_mode != "Live":
-        render_participant_detail_seed_view(log_df, summary_df, data_mode, include_demo_devices)
-        return
 
     st.header("Participant Detail")
-    st.caption("Live check-ins, decisions, prompt handoffs and token registration. Times are Eastern.")
-    st.success("LIVE DATA MODE — monitoring API only; no seed substitution.")
+    st.caption("Check-ins, decisions, prompt handoffs and token registration. Times are Eastern.")
+    st.info("SEED DATA — fictional monitoring data.") if data_mode == "Seed" else st.success("LIVE DATA MODE — monitoring API only; no seed substitution.")
     try:
         roster = monitoring_participant_roster(include_demo_devices)
     except Exception as exc:

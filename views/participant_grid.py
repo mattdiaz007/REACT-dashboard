@@ -381,12 +381,8 @@ def render_participant_grid_view( data_mode: str, include_demo_devices: bool) ->
         "Daily operational view for identifying participants who may need attention."
     )
 
-    if data_mode != "Live":
-        st.info(
-            "Participant Grid currently uses the live monitoring API. "
-            "Switch to Live mode to view it."
-        )
-        return
+    if data_mode == "Seed":
+        st.info("SEED DATA — fictional monitoring data for demonstration only.")
 
     metric_options = {
         "Slot coverage": "slots_covered",

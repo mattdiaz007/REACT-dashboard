@@ -30,7 +30,7 @@ def _read_json(url: str, api_key: str) -> Any:
         url,
         headers={
             "Accept": "application/json",
-            "X-Dashboard-API-Key": api_key,
+            "X-API-Key": api_key,
         },
         method="GET",
     )
@@ -390,3 +390,24 @@ def load_monitor_funnel(
     )
 
     return _read_json(url, api_key)
+# Route monitoring calls explicitly by the global Streamlit session mode.
+# Keep cached live functions separate so synthetic results never enter live caches.
+import synthetic_monitor as _seed_monitor
+from functools import wraps
+
+def _seed_mode():
+    return st.session_state.get('react_data_mode') == 'Seed'
+
+def _with_seed(live, seed):
+    @wraps(live)
+    def routed(*args, **kwargs):
+        return seed(*args, **kwargs) if _seed_mode() else live(*args, **kwargs)
+    return routed
+
+load_monitor_grid = _with_seed(load_monitor_grid, _seed_monitor.grid)
+load_monitor_timeline = _with_seed(load_monitor_timeline, _seed_monitor.timeline)
+load_monitor_participant = _with_seed(load_monitor_participant, _seed_monitor.participant)
+load_monitor_funnel = _with_seed(load_monitor_funnel, _seed_monitor.funnel)
+load_monitor_cohort = _with_seed(load_monitor_cohort, _seed_monitor.cohort)
+load_monitor_alerts = _with_seed(load_monitor_alerts, _seed_monitor.alerts)
+load_participant_status = _with_seed(load_participant_status, _seed_monitor.status)

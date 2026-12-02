@@ -2,14 +2,12 @@
 
 from dashboard_core import *
 from views.participant_detail import monitoring_participant_roster, monitoring_token_map, summarize_monitor_days
+from enrollment_checkins import enrollment_time, eligible_slot_keys
 
 
 def render_weekly_summary_view(log_df, data_mode, include_demo_devices):
-    if data_mode != "Live":
-        render_weekly_summary_seed_view(log_df, data_mode, include_demo_devices)
-        return
     st.header("Weekly Summary")
-    st.caption("Live 7-day scheduled check-in activity from the monitoring timeline API. Times are Eastern.")
+    st.caption("7-day scheduled check-in activity from the monitoring timeline API. Times are Eastern.")
     today = pd.Timestamp.now(tz=LOCAL_TIMEZONE).date()
     end_date = today - pd.Timedelta(days=1)
     start_date = end_date - pd.Timedelta(days=6)
@@ -26,11 +24,43 @@ def render_weekly_summary_view(log_df, data_mode, include_demo_devices):
         try:
             payload = load_monitor_timeline(user_id=uid, local_date=end_date.isoformat(), days=7)
             summary = summarize_monitor_days(payload)
-            values = [v for date, v in summary["by_date"].items() if start_date <= date <= end_date]
-            valid = [v for v in values if v["completed"] is not None]
-            completed = sum(v["completed"] for v in valid)
-            scheduled = sum(v["scheduled"] for v in valid)
-            ema = f"{completed}/{scheduled}" if valid and len(valid) == 7 else "Partial / unavailable"
+            days = timeline_days(payload)
+
+            # Verify the full reporting window was returned.
+            if len(days) != 7:
+                raise ValueError("Incomplete 7-day timeline")
+
+            enrolled_at = enrollment_time(r, payload)
+            total_completed = 0
+            total_scheduled = 0
+            data_complete = True
+            for day in days:
+                day_date = pd.to_datetime(day.get("local_date"), errors="coerce")
+                if pd.isna(day_date) or not start_date <= day_date.date() <= end_date:
+                    continue
+                # Pre-enrollment dates never count. Study day 0 is partial.
+                try:
+                    study_day = int(day.get("study_day"))
+                except (TypeError, ValueError):
+                    data_complete = False
+                    continue
+                if study_day < 0:
+                    continue
+                keys = eligible_slot_keys(day, enrolled_at)
+                if keys is None:
+                    data_complete = False
+                    continue
+                total_scheduled += len(keys)
+                completed_keys = {
+                    str(event.get("slot"))
+                    for event in (day.get("events") or [])
+                    if event.get("kind") == "ema"
+                    and event.get("ema_type") == "scheduled_check_in"
+                    and str(event.get("status") or "").lower() == "completed"
+                    and event.get("slot") is not None
+                }
+                total_completed += len(keys & completed_keys)
+            ema = (f"{total_completed}/{total_scheduled}" if total_scheduled else "N/A") if data_complete else "Unavailable"
             decisions = [d for d in summary["decisions"] if start_date <= d["local_date"] <= end_date]
             prompts = sum(bool(d.get("send_prompt")) for d in decisions)
             failed = sum(bool(str(d.get("delivery_error") or "").strip()) for d in decisions)
@@ -50,8 +80,8 @@ def render_weekly_summary_view(log_df, data_mode, include_demo_devices):
     cols[1].metric("Missing push tokens", int((report["Push token"] == "Missing").sum()))
     cols[2].metric("Recorded delivery errors", int(pd.to_numeric(report["Delivery errors"], errors="coerce").sum()))
     st.dataframe(report, use_container_width=True, hide_index=True)
-    st.download_button("Download live 7-day summary CSV", report.to_csv(index=False).encode("utf-8"),
-                       file_name=f"REACT_weekly_summary_{end_date}.csv", mime="text/csv")
+    st.download_button("Download 7-day summary CSV", report.to_csv(index=False).encode("utf-8"),
+                       file_name=f"REACT_{data_mode.lower()}_weekly_summary_{end_date}.csv", mime="text/csv")
     # Keep the faculty-ready PDF export available in Live mode.
     pdf_rows = pd.DataFrame({
         "Participant": report["Participant"],
@@ -60,16 +90,16 @@ def render_weekly_summary_view(log_df, data_mode, include_demo_devices):
         "Health": report["Push token"],
     })
     pdf_summary = {
-        "overall_status": "Live monitoring",
+        "overall_status": "Seed demo" if data_mode == "Seed" else "Live monitoring",
         "week_label": f"{start_date:%B %d} - {end_date:%B %d, %Y}",
-        "source_label": "LIVE monitoring timeline | Eastern time",
+        "source_label": f"{data_mode.upper()} monitoring timeline | Eastern time",
         "cards": [
             ("Participants", str(len(report)), "RS study IDs"),
             ("Tokens missing", str(int((report["Push token"] == "Missing").sum())), "Registration only"),
             ("Push errors", str(int(pd.to_numeric(report["Delivery errors"], errors="coerce").sum())), "Recorded errors only"),
         ],
         "notes": [
-            "Completion denotes completed / scheduled check-in slots. Incomplete participant histories are labeled unavailable.",
+            "Completion includes eligible scheduled slots after enrollment time on the first day; pre-enrollment slots are excluded. Missing timing metadata is reported as unavailable.",
             "Push token presence does not establish working notification delivery; missing device receipts are not considered failures.",
             "Distress-active decisions are decision events with an active flag, not a count of distinct distress flags.",
             "PDF participant snapshot shows at most six IDs; the CSV includes every returned RS participant.",
@@ -79,11 +109,11 @@ def render_weekly_summary_view(log_df, data_mode, include_demo_devices):
     try:
         pdf = build_weekly_summary_pdf(pdf_summary, pdf_rows)
         st.download_button("Download weekly summary PDF", pdf,
-                           file_name=f"REACT_weekly_summary_{end_date}.pdf", mime="application/pdf")
+                           file_name=f"REACT_{data_mode.lower()}_weekly_summary_{end_date}.pdf", mime="application/pdf")
     except Exception as exc:
         st.warning(f"Could not render PDF: {exc}")
 
-    st.caption("This live table covers 7 calendar days; the older PDF format is retained in Seed mode only. Missing receipts are not classified as delivery failures. Distress-active decisions are not unique flags.")
+    st.caption("This table covers 7 calendar days. Missing receipts are not classified as delivery failures. Distress-active decisions are not unique flags.")
 
 
 def render_weekly_summary_seed_view(log_df, data_mode, include_demo_devices):
@@ -117,7 +147,7 @@ def render_weekly_summary_seed_view(log_df, data_mode, include_demo_devices):
     pdf = build_weekly_summary_pdf(summary, participant_rows)
     file_week = pd.Timestamp(selected_monday).strftime("%Y-%m-%d")
     st.download_button("Download weekly summary PDF", data=pdf,
-                       file_name=f"REACT_weekly_summary_{file_week}.pdf",
+                       file_name=f"REACT_{data_mode.lower()}_weekly_summary_{file_week}.pdf",
                        mime="application/pdf", type="primary")
     st.caption("The one-page PDF includes coverage limits and missing-data explanations.")
 

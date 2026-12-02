@@ -24,12 +24,8 @@ def render_participant_timeline_view(data_mode: str, include_demo_devices: bool)
         "so check-in, decision, and delivery activity can be compared. Wearable and sync lanes are legacy diagnostics."
     )
 
-    if data_mode != "Live":
-        st.info(
-            "Participant Timeline currently uses the live monitoring API. "
-            "Switch to Live mode to view it."
-        )
-        return
+    if data_mode == "Seed":
+        st.info("SEED DATA — fictional monitoring data for demonstration only.")
 
     # Get participant roster from the monitoring grid.
     try:

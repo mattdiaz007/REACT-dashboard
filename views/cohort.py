@@ -12,12 +12,8 @@ def render_cohort_view(data_mode: str) -> None:
     "Cohort metrics are calculated by the REACT backend."
     )
 
-    if data_mode != "Live":
-        st.info(
-            "Cohort Analytics currently uses the live monitoring API. "
-            "Switch to Live mode to view it."
-        )
-        return
+    if data_mode == "Seed":
+        st.info("SEED DATA — fictional monitoring data for demonstration only.")
 
     phase_options = {
         "All participants": "all",
